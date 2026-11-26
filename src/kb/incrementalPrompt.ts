@@ -1,5 +1,56 @@
-import type { DigestData } from "../shared/githubDiff.js";
+import type { DigestData, PrSummary } from "../shared/githubDiff.js";
 import type { PromptSpec } from "./registry.js";
+
+export const PR_BATCH_CHAR_BUDGET = 120_000;
+
+function renderPr(pr: PrSummary): string[] {
+  return [
+    `===== PR #${pr.number}: ${pr.title} =====`,
+    `Author: ${pr.author} | ${pr.html_url}`,
+    `Churn: +${pr.additions}/-${pr.deletions} across ${pr.changed_files} file(s)` +
+      (pr.labels.length ? ` | Labels: ${pr.labels.join(", ")}` : ""),
+    `Description: ${pr.body_excerpt || "(none)"}`,
+    pr.diff_truncated
+      ? "NOTE: this diff was TRUNCATED at the size cap — read the real files before judging it."
+      : "",
+    "",
+    pr.diff,
+    "",
+  ];
+}
+
+// Split the PRs into prompt-sized batches so a long window never overflows the model's context.
+export function batchPrs(data: DigestData, budget = PR_BATCH_CHAR_BUDGET): DigestData[] {
+  if (data.prs.length === 0) return [data];
+  const groups: PrSummary[][] = [];
+  let current: PrSummary[] = [];
+  let used = 0;
+  for (const pr of data.prs) {
+    const size = renderPr(pr).join("\n").length;
+    if (current.length > 0 && used + size > budget) {
+      groups.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(pr);
+    used += size;
+  }
+  groups.push(current);
+  return groups.map((prs) => {
+    const authors = new Set(prs.map((p) => p.author));
+    return {
+      ...data,
+      prs,
+      byAuthor: data.byAuthor.filter((a) => authors.has(a.author)),
+      totals: {
+        prCount: prs.length,
+        authorCount: authors.size,
+        additions: prs.reduce((n, p) => n + p.additions, 0),
+        deletions: prs.reduce((n, p) => n + p.deletions, 0),
+      },
+    };
+  });
+}
 
 export function renderPrData(data: DigestData): string {
   const lines: string[] = [
@@ -10,19 +61,7 @@ export function renderPrData(data: DigestData): string {
     "",
   ];
   for (const pr of data.prs) {
-    lines.push(
-      `===== PR #${pr.number}: ${pr.title} =====`,
-      `Author: ${pr.author} | ${pr.html_url}`,
-      `Churn: +${pr.additions}/-${pr.deletions} across ${pr.changed_files} file(s)` +
-        (pr.labels.length ? ` | Labels: ${pr.labels.join(", ")}` : ""),
-      `Description: ${pr.body_excerpt || "(none)"}`,
-      pr.diff_truncated
-        ? "NOTE: this diff was TRUNCATED at the size cap — read the real files before judging it."
-        : "",
-      "",
-      pr.diff,
-      "",
-    );
+    lines.push(...renderPr(pr));
   }
   return lines.filter((l) => l !== undefined).join("\n");
 }
@@ -33,6 +72,7 @@ export function buildIncrementalPrompt(
   promptSpec: PromptSpec,
   data: DigestData,
   renderedKb: string,
+  kbRoot?: string,
 ): string {
   const pathPrefix = `repos/${repoName}/knowledge-base/`;
   return `
@@ -61,7 +101,7 @@ Rules:
 - Cite the PR number(s) that justify each change in "source_prs".
 
 ===== CURRENT KNOWLEDGE BASE =====
-${renderedKb}
+${kbRoot ? `The KB files are on disk under ${kbRoot} (each path below is relative to it); read any file you change in full first.\n` : ""}${renderedKb}
 
 ===== MERGED PRS =====
 ${renderPrData(data)}

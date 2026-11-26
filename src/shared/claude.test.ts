@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseClaudeCliOutput, callClaude } from "./claude.js";
+import { parseClaudeCliOutput, callClaude, describeFailure } from "./claude.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixturePath = join(__dirname, "__fixtures__", "fake-claude.mjs");
@@ -54,6 +54,28 @@ test("callClaude rejects on non-zero exit", async () => {
     /exited with code 1/,
   );
   delete process.env.FAKE_CLAUDE_MODE;
+});
+
+test("callClaude surfaces the JSON error the CLI prints on stdout", async () => {
+  process.env.FAKE_CLAUDE_MODE = "nonzero-json";
+  await assert.rejects(
+    () => callClaude("p", { claudeOauthToken: "tok", claudeModel: "m" }, { spawnCmd: fixturePath }),
+    /exited with code 1: Prompt is too long/,
+  );
+  delete process.env.FAKE_CLAUDE_MODE;
+});
+
+test("callClaude passes each addDirs entry as --add-dir", async () => {
+  process.env.FAKE_CLAUDE_MODE = "args";
+  const args = await callClaude("p", { claudeOauthToken: "tok", claudeModel: "m" }, { spawnCmd: fixturePath, addDirs: ["/a", "/b"] });
+  assert.match(args, /--add-dir \/a --add-dir \/b/);
+  delete process.env.FAKE_CLAUDE_MODE;
+});
+
+test("describeFailure keeps stderr and a non-JSON stdout", () => {
+  assert.equal(describeFailure("boom", "warn"), "warn | boom");
+  assert.equal(describeFailure("", ""), "(no output)");
+  assert.equal(describeFailure('{"subtype":"error_max_turns","result":"x"}', ""), "error_max_turns: x");
 });
 
 test("callClaude rejects on bad JSON output", async () => {

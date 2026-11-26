@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git } from "./gitOps.js";
 import { runRefresh, summarize, type RefreshConfig, type RefreshDeps } from "./refresh.js";
+import { PR_BATCH_CHAR_BUDGET } from "./incrementalPrompt.js";
 import { loadRegistry, type RegistryEntry } from "./registry.js";
 import type { DigestData } from "../shared/githubDiff.js";
 
@@ -253,4 +254,30 @@ test("refuses a plan whose path escapes the repo's KB folder", async () => {
     /Refusing to write outside/,
   );
   assert.equal(existsSync(join(kbRoot, "repos/other")), false);
+});
+
+test("splits a large PR window into batches and feeds each batch the KB as edited so far", async () => {
+  const kbRoot = makeKbRepo([fixtureEntry()]);
+  const bigPr = (number: number) => ({
+    number, title: `PR ${number}`, author: "dev", html_url: `https://x/${number}`,
+    additions: 1, deletions: 0, changed_files: 1, labels: [], body_excerpt: "", files: [],
+    diff: "x".repeat(PR_BATCH_CHAR_BUDGET - 1000), diff_truncated: false,
+  });
+  const data = { ...digest(2), prs: [bigPr(1), bigPr(2)] };
+  const calls: Array<{ prompt: string; addDirs?: string[] }> = [];
+  await runRefresh(config(kbRoot), deps({
+    gatherRepoPrs: async () => data,
+    callClaude: async (prompt, _auth, opts) => {
+      calls.push({ prompt, addDirs: opts?.addDirs });
+      return calls.length === 1 ? planJson(["repos/widgets/knowledge-base/00-overview/intro.md"]) : planJson([]);
+    },
+  }));
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].prompt, /PR #1:/);
+  assert.doesNotMatch(calls[0].prompt, /PR #2:/);
+  assert.match(calls[1].prompt, /PR #2:/);
+  assert.match(calls[1].prompt, /New content/);
+  assert.ok(calls[0].addDirs?.[0].endsWith(join("repos", "widgets", "knowledge-base")));
+  assert.equal(readFileSync(join(kbRoot, "repos/widgets/knowledge-base/00-overview/intro.md"), "utf8"), "# Intro\n\nNew content.\n");
+  assert.notEqual(loadRegistry(kbRoot)[0].lastRefreshedAt, fixtureEntry().lastRefreshedAt);
 });

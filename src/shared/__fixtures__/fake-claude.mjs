@@ -12,6 +12,14 @@ process.stdin.on("end", () => {
     process.stderr.write("simulated claude CLI failure");
     process.exit(1);
   }
+  if (mode === "nonzero-json") {
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "Prompt is too long" }));
+    process.exit(1);
+  }
+  if (mode === "args") {
+    process.stdout.write(JSON.stringify({ result: process.argv.slice(2).join(" ") }));
+    process.exit(0);
+  }
   if (mode === "badjson") {
     process.stdout.write("not json at all");
     process.exit(0);

@@ -1,10 +1,10 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { required, optional, taskModel, parseWebhooks, type ClaudeAuth } from "../shared/config.js";
 import { callClaude as realCallClaude } from "../shared/claude.js";
 import { gatherRepoPrs as realGatherRepoPrs } from "../shared/githubDiff.js";
 import { postBlocks, toSlackMrkdwn, chunkText, type Block } from "../shared/slackBlocks.js";
-import { buildIncrementalPrompt } from "./incrementalPrompt.js";
-import { parseKbResponse, type KbPlan } from "./responseParsing.js";
+import { buildIncrementalPrompt, batchPrs } from "./incrementalPrompt.js";
+import { parseKbResponse, type KbChange, type KbPlan } from "./responseParsing.js";
 import { applyKbChanges, readRepoKb, renderKb } from "./kbFiles.js";
 import { commitAndPushMany, cloneSourceRepo as realCloneSourceRepo } from "./gitOps.js";
 import { loadRegistry, isDue, cadenceWindowMs, withRegistryRetry, type RegistryEntry } from "./registry.js";
@@ -62,6 +62,9 @@ async function defaultNotify(text: string): Promise<void> {
   await postBlocks(parseWebhooks(raw), blocks, text).catch(() => {});
 }
 
+// The full KB no longer fits next to the PR diffs, so the prompt carries an index and Claude reads pages from disk.
+export const REFRESH_KB_BUDGET = 100_000;
+
 export function summarize(processed: ProcessedEntry[]): string {
   const lines = processed.map(({ entry, plan, prCount }) => {
     const count = plan.changes.length;
@@ -107,13 +110,31 @@ export async function runRefresh(config: RefreshConfig, deps: Partial<RefreshDep
     const sourceDir = join(config.workDir, entry.name);
     cloneSourceRepo(entry.sourceRepo, config.sourceReposToken, sourceDir);
 
-    const renderedKb = renderKb(readRepoKb(config.kbRoot, entry.name));
-    const prompt = buildIncrementalPrompt(entry.sourceRepo, entry.name, entry.promptSpec, data, renderedKb);
-    const plan = parseKbResponse(
-      await callClaude(prompt, config, { cwd: sourceDir, allowedTools: ["Read", "Grep", "Glob"] }),
-    );
+    const kbRoot = resolve(config.kbRoot);
+    const batches = batchPrs(data);
+    const changes = new Map<string, KbChange>();
+    const summaries: string[] = [];
+    for (const [i, batch] of batches.entries()) {
+      if (batches.length > 1) console.log(`${entry.name}: batch ${i + 1}/${batches.length} (${batch.prs.length} PR(s))`);
+      const renderedKb = renderKb(readRepoKb(kbRoot, entry.name), REFRESH_KB_BUDGET);
+      const prompt = buildIncrementalPrompt(entry.sourceRepo, entry.name, entry.promptSpec, batch, renderedKb, kbRoot);
+      const batchPlan = parseKbResponse(
+        await callClaude(prompt, config, {
+          cwd: sourceDir,
+          allowedTools: ["Read", "Grep", "Glob"],
+          addDirs: [join(kbRoot, "repos", entry.name, "knowledge-base")],
+        }),
+      );
+      // Apply each batch before the next one so later batches see (and build on) earlier edits.
+      if (batchPlan.changes.length > 0) applyKbChanges(batchPlan.changes, kbRoot, entry.name);
+      for (const c of batchPlan.changes) {
+        const prev = changes.get(c.path);
+        changes.set(c.path, prev ? { ...c, source_prs: [...new Set([...prev.source_prs, ...c.source_prs])] } : c);
+      }
+      if (batchPlan.summary) summaries.push(batchPlan.summary);
+    }
+    const plan: KbPlan = { summary: summaries.join(" "), changes: [...changes.values()] };
 
-    if (plan.changes.length > 0) applyKbChanges(plan.changes, config.kbRoot, entry.name);
     // A result with no changes is a correct result. Add the entry to `processed`.
     processed.push({ entry, plan, prCount: data.totals.prCount });
     console.log(`${entry.name}: ${data.totals.prCount} PR(s), ${plan.changes.length} change(s).`);

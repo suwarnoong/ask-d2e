@@ -61,5 +61,6 @@ jobs:
           # The cron thus cannot force a refresh.
           FORCE_REFRESH: ${{ inputs.force || 'false' }}
           CLAUDE_TIMEOUT_MS: "600000"
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "64000"
           DEPLOY_HOOK_URL: ${{ secrets.DEPLOY_HOOK_URL }}
           SLACK_WEBHOOK_URLS: ${{ secrets.SLACK_WEBHOOK_URLS }}
