@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { required, optional, taskModel, parseWebhooks, type ClaudeAuth } from "../shared/config.js";
 import { callClaude as realCallClaude } from "../shared/claude.js";
-import { gatherRepoPrs as realGatherRepoPrs } from "../shared/githubDiff.js";
+import { gatherRepoPrs as realGatherRepoPrs, type PrSummary } from "../shared/githubDiff.js";
 import { postBlocks, toSlackMrkdwn, chunkText, type Block } from "../shared/slackBlocks.js";
 import { buildIncrementalPrompt, batchPrs } from "./incrementalPrompt.js";
 import { parseKbResponse, type KbChange, type KbPlan } from "./responseParsing.js";
@@ -95,49 +95,75 @@ export async function runRefresh(config: RefreshConfig, deps: Partial<RefreshDep
   console.log(`${label}: ${due.map((e) => e.name).join(", ")}`);
 
   const processed: ProcessedEntry[] = [];
-  for (const entry of due) {
-    const sinceIso =
-      entry.lastRefreshedAt ?? new Date(now.getTime() - cadenceWindowMs(entry.cadence)).toISOString();
-    const data = await gatherRepoPrs(entry.sourceRepo, sinceIso, config.sourceReposToken);
+  const nowIso = now.toISOString();
+  let wrote = false;
+  try {
+    for (const entry of due) {
+      const sinceIso =
+        entry.lastRefreshedAt ?? new Date(now.getTime() - cadenceWindowMs(entry.cadence)).toISOString();
+      const data = await gatherRepoPrs(entry.sourceRepo, sinceIso, config.sourceReposToken);
 
-    if (data.totals.prCount === 0 && config.skipIfEmpty) {
-      // Do not add this entry to `processed`. Its lastRefreshedAt does not change. The next
-      // run then makes the same window larger, and no quiet period is lost.
-      console.log(`${entry.name}: no merged PRs since ${sinceIso} — skipping.`);
-      continue;
-    }
-
-    const sourceDir = join(config.workDir, entry.name);
-    cloneSourceRepo(entry.sourceRepo, config.sourceReposToken, sourceDir);
-
-    const kbRoot = resolve(config.kbRoot);
-    const batches = batchPrs(data);
-    const changes = new Map<string, KbChange>();
-    const summaries: string[] = [];
-    for (const [i, batch] of batches.entries()) {
-      if (batches.length > 1) console.log(`${entry.name}: batch ${i + 1}/${batches.length} (${batch.prs.length} PR(s))`);
-      const renderedKb = renderKb(readRepoKb(kbRoot, entry.name), REFRESH_KB_BUDGET);
-      const prompt = buildIncrementalPrompt(entry.sourceRepo, entry.name, entry.promptSpec, batch, renderedKb, kbRoot);
-      const batchPlan = parseKbResponse(
-        await callClaude(prompt, config, {
-          cwd: sourceDir,
-          allowedTools: ["Read", "Grep", "Glob"],
-          addDirs: [join(kbRoot, "repos", entry.name, "knowledge-base")],
-        }),
-      );
-      // Apply each batch before the next one so later batches see (and build on) earlier edits.
-      if (batchPlan.changes.length > 0) applyKbChanges(batchPlan.changes, kbRoot, entry.name);
-      for (const c of batchPlan.changes) {
-        const prev = changes.get(c.path);
-        changes.set(c.path, prev ? { ...c, source_prs: [...new Set([...prev.source_prs, ...c.source_prs])] } : c);
+      if (data.totals.prCount === 0 && config.skipIfEmpty) {
+        // Do not add this entry to `processed`. Its lastRefreshedAt does not change. The next
+        // run then makes the same window larger, and no quiet period is lost.
+        console.log(`${entry.name}: no merged PRs since ${sinceIso} — skipping.`);
+        continue;
       }
-      if (batchPlan.summary) summaries.push(batchPlan.summary);
-    }
-    const plan: KbPlan = { summary: summaries.join(" "), changes: [...changes.values()] };
 
-    // A result with no changes is a correct result. Add the entry to `processed`.
-    processed.push({ entry, plan, prCount: data.totals.prCount });
-    console.log(`${entry.name}: ${data.totals.prCount} PR(s), ${plan.changes.length} change(s).`);
+      const sourceDir = join(config.workDir, entry.name);
+      cloneSourceRepo(entry.sourceRepo, config.sourceReposToken, sourceDir);
+
+      const kbRoot = resolve(config.kbRoot);
+      const batches = batchPrs(data);
+      const changes = new Map<string, KbChange>();
+      const summaries: string[] = [];
+      for (const [i, batch] of batches.entries()) {
+        const batchLabel = batches.length > 1 ? ` (batch ${i + 1}/${batches.length})` : "";
+        if (batchLabel) console.log(`${entry.name}:${batchLabel} ${batch.prs.length} PR(s)`);
+        const renderedKb = renderKb(readRepoKb(kbRoot, entry.name), REFRESH_KB_BUDGET);
+        const prompt = buildIncrementalPrompt(entry.sourceRepo, entry.name, entry.promptSpec, batch, renderedKb, kbRoot);
+        const batchPlan = parseKbResponse(
+          await callClaude(prompt, config, {
+            cwd: sourceDir,
+            allowedTools: ["Read", "Grep", "Glob"],
+            addDirs: [join(kbRoot, "repos", entry.name, "knowledge-base")],
+          }),
+        );
+        // Apply each batch before the next one so later batches see (and build on) earlier edits.
+        if (batchPlan.changes.length > 0) applyKbChanges(batchPlan.changes, kbRoot, entry.name);
+        for (const c of batchPlan.changes) {
+          const prev = changes.get(c.path);
+          changes.set(c.path, prev ? { ...c, source_prs: [...new Set([...prev.source_prs, ...c.source_prs])] } : c);
+        }
+        if (batchPlan.summary) summaries.push(batchPlan.summary);
+        if (config.dryRun) continue;
+
+        // Save each batch so a failure or timeout later resumes from here instead of redoing the
+        // whole window. Commit the markdown BEFORE the registry write: withRegistryRetry starts
+        // with `git reset --hard origin/<branch>`, which would drop uncommitted KB edits.
+        wrote =
+          commitAndPushMany(
+            kbRoot,
+            [{ repoName: entry.name, plan: batchPlan }],
+            config.kbTargetBranch,
+            `docs(kb): scheduled refresh for ${entry.name}${batchLabel}`,
+          ) || wrote;
+        const checkpoint = i === batches.length - 1 ? nowIso : batchCheckpoint(batch.prs, nowIso);
+        await withRegistryRetry(
+          config.kbRoot,
+          config.kbTargetBranch,
+          (entries) => entries.map((e) => (e.name === entry.name ? { ...e, lastRefreshedAt: checkpoint } : e)),
+          `chore(kb): bump lastRefreshedAt for ${entry.name}${batchLabel}`,
+        );
+      }
+      const plan: KbPlan = { summary: summaries.join(" "), changes: [...changes.values()] };
+
+      // A result with no changes is a correct result. Add the entry to `processed`.
+      processed.push({ entry, plan, prCount: data.totals.prCount });
+      console.log(`${entry.name}: ${data.totals.prCount} PR(s), ${plan.changes.length} change(s).`);
+    }
+  } finally {
+    if (wrote) await triggerDeployHook(config.deployHookUrl || undefined);
   }
 
   if (processed.length === 0) {
@@ -151,31 +177,13 @@ export async function runRefresh(config: RefreshConfig, deps: Partial<RefreshDep
     return;
   }
 
-  // The sequence is important. Commit and push the markdown BEFORE you update the registry.
-  // withRegistryRetry starts each attempt with `git reset --hard origin/<branch>`. That command
-  // removes the changes to the tracked KB files if you do not commit them first. After the push,
-  // the reset goes to a commit that contains those changes. The registry write stays separate
-  // because repos.json is the one file that the wizard and the correction flows also write.
-  const names = processed.map((p) => p.entry.name);
-  const wrote = commitAndPushMany(
-    config.kbRoot,
-    processed.map(({ entry, plan }) => ({ repoName: entry.name, plan })),
-    config.kbTargetBranch,
-    `docs(kb): scheduled refresh for ${names.join(", ")}`,
-  );
-
-  const nowIso = now.toISOString();
-  const processedNames = new Set(names);
-  await withRegistryRetry(
-    config.kbRoot,
-    config.kbTargetBranch,
-    (entries) =>
-      entries.map((e) => (processedNames.has(e.name) ? { ...e, lastRefreshedAt: nowIso } : e)),
-    `chore(kb): bump lastRefreshedAt for ${names.join(", ")}`,
-  );
-
-  if (wrote) await triggerDeployHook(config.deployHookUrl || undefined);
   await notify(summarize(processed)).catch(() => {});
+}
+
+// The next window starts just after the newest PR in a finished batch (gatherRepoPrs keeps PRs merged >= since).
+export function batchCheckpoint(prs: PrSummary[], fallbackIso: string): string {
+  const times = prs.map((p) => (p.merged_at ? Date.parse(p.merged_at) : NaN)).filter((t) => !Number.isNaN(t));
+  return times.length ? new Date(Math.max(...times) + 1).toISOString() : fallbackIso;
 }
 
 async function main() {

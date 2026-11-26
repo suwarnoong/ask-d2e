@@ -5,6 +5,7 @@ export interface PrSummary {
   title: string;
   author: string;
   html_url: string;
+  merged_at?: string;
   additions: number;
   deletions: number;
   changed_files: number;
@@ -167,6 +168,7 @@ export async function gatherRepoPrs(
       title: raw.title,
       author: raw.user?.login ?? "unknown",
       html_url: raw.html_url,
+      merged_at: raw.merged_at ?? undefined,
       additions: raw.additions,
       deletions: raw.deletions,
       changed_files: raw.changed_files,
@@ -178,6 +180,7 @@ export async function gatherRepoPrs(
     });
   }
 
+  prs.sort((a, b) => (a.merged_at ?? "").localeCompare(b.merged_at ?? ""));
   const byAuthor = groupByAuthor(prs);
   return {
     repo: sourceRepo,

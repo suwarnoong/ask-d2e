@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { git } from "./gitOps.js";
 import { runRefresh, summarize, type RefreshConfig, type RefreshDeps } from "./refresh.js";
 import { PR_BATCH_CHAR_BUDGET } from "./incrementalPrompt.js";
+import { batchCheckpoint } from "./refresh.js";
 import { loadRegistry, type RegistryEntry } from "./registry.js";
 import type { DigestData } from "../shared/githubDiff.js";
 
@@ -195,7 +196,7 @@ test("an existing lastRefreshedAt is used verbatim as the PR window start", asyn
   assert.equal(since, entry.lastRefreshedAt);
 });
 
-test("processes several due repos in one commit and bumps both entries", async () => {
+test("processes several due repos, committing each and bumping both entries", async () => {
   const kbRoot = makeKbRepo([fixtureEntry(), fixtureEntry({ name: "gadgets", sourceRepo: "acme/gadgets" })]);
   await runRefresh(config(kbRoot), deps({
     callClaude: async (prompt) => planJson([
@@ -208,7 +209,10 @@ test("processes several due repos in one commit and bumps both entries", async (
   const registry = loadRegistry(kbRoot);
   assert.deepEqual(registry.map((e) => e.lastRefreshedAt), [NOW.toISOString(), NOW.toISOString()]);
   const subjects = git(kbRoot, ["log", "origin/main", "--format=%s"]).split("\n");
-  assert.equal(subjects.filter((s) => s.startsWith("docs(kb): scheduled refresh")).length, 1);
+  assert.deepEqual(subjects.filter((s) => s.startsWith("docs(kb): scheduled refresh")).sort(), [
+    "docs(kb): scheduled refresh for gadgets",
+    "docs(kb): scheduled refresh for widgets",
+  ]);
 });
 
 test("dry run writes files locally but never commits or bumps the registry", async () => {
@@ -259,7 +263,7 @@ test("refuses a plan whose path escapes the repo's KB folder", async () => {
 test("splits a large PR window into batches and feeds each batch the KB as edited so far", async () => {
   const kbRoot = makeKbRepo([fixtureEntry()]);
   const bigPr = (number: number) => ({
-    number, title: `PR ${number}`, author: "dev", html_url: `https://x/${number}`,
+    number, title: `PR ${number}`, author: "dev", html_url: `https://x/${number}`, merged_at: `2026-09-10T0${number}:00:00Z`,
     additions: 1, deletions: 0, changed_files: 1, labels: [], body_excerpt: "", files: [],
     diff: "x".repeat(PR_BATCH_CHAR_BUDGET - 1000), diff_truncated: false,
   });
@@ -280,4 +284,31 @@ test("splits a large PR window into batches and feeds each batch the KB as edite
   assert.ok(calls[0].addDirs?.[0].endsWith(join("repos", "widgets", "knowledge-base")));
   assert.equal(readFileSync(join(kbRoot, "repos/widgets/knowledge-base/00-overview/intro.md"), "utf8"), "# Intro\n\nNew content.\n");
   assert.notEqual(loadRegistry(kbRoot)[0].lastRefreshedAt, fixtureEntry().lastRefreshedAt);
+});
+
+test("a failed later batch keeps the earlier batch committed and resumes after its newest PR", async () => {
+  const kbRoot = makeKbRepo([fixtureEntry()]);
+  const bigPr = (number: number) => ({
+    number, title: `PR ${number}`, author: "dev", html_url: `https://x/${number}`, merged_at: `2026-09-10T0${number}:00:00Z`,
+    additions: 1, deletions: 0, changed_files: 1, labels: [], body_excerpt: "", files: [],
+    diff: "x".repeat(PR_BATCH_CHAR_BUDGET - 1000), diff_truncated: false,
+  });
+  let calls = 0;
+  await assert.rejects(
+    runRefresh(config(kbRoot), deps({
+      gatherRepoPrs: async () => ({ ...digest(2), prs: [bigPr(1), bigPr(2)] }),
+      callClaude: async () => {
+        if (++calls === 2) throw new Error("claude CLI timed out");
+        return planJson(["repos/widgets/knowledge-base/00-overview/intro.md"]);
+      },
+    })),
+    /timed out/,
+  );
+  assert.equal(loadRegistry(kbRoot)[0].lastRefreshedAt, "2026-09-10T01:00:00.001Z");
+  const subjects = git(kbRoot, ["log", "origin/main", "--format=%s"]).split("\n");
+  assert.ok(subjects.includes("docs(kb): scheduled refresh for widgets (batch 1/2)"));
+});
+
+test("batchCheckpoint falls back when no PR has a merge time", () => {
+  assert.equal(batchCheckpoint([], "2026-01-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z");
 });
