@@ -122,8 +122,8 @@ export async function runRefresh(config: RefreshConfig, deps: Partial<RefreshDep
         if (batchLabel) console.log(`${entry.name}:${batchLabel} ${batch.prs.length} PR(s)`);
         const renderedKb = renderKb(readRepoKb(kbRoot, entry.name), REFRESH_KB_BUDGET);
         const prompt = buildIncrementalPrompt(entry.sourceRepo, entry.name, entry.promptSpec, batch, renderedKb, kbRoot);
-        const batchPlan = parseKbResponse(
-          await callClaude(prompt, config, {
+        const batchPlan = await planWithRetry(() =>
+          callClaude(prompt, config, {
             cwd: sourceDir,
             allowedTools: ["Read", "Grep", "Glob"],
             addDirs: [join(kbRoot, "repos", entry.name, "knowledge-base")],
@@ -178,6 +178,17 @@ export async function runRefresh(config: RefreshConfig, deps: Partial<RefreshDep
   }
 
   await notify(summarize(processed)).catch(() => {});
+}
+
+// Claude occasionally returns a malformed or cut-off plan; one fresh attempt usually fixes it.
+async function planWithRetry(ask: () => Promise<string>): Promise<KbPlan> {
+  try {
+    return parseKbResponse(await ask());
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.startsWith("No valid KbPlan JSON")) throw err;
+    console.log(`Retrying after an unparseable plan: ${err.message.slice(0, 300)}`);
+    return parseKbResponse(await ask());
+  }
 }
 
 // The next window starts just after the newest PR in a finished batch (gatherRepoPrs keeps PRs merged >= since).

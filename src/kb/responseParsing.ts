@@ -95,5 +95,6 @@ export function parseKbResponse(text: string): KbPlan {
       changes: (obj.changes as KbChange[]).map((c) => ({ ...c, source_prs: c.source_prs ?? [] })),
     };
   }
-  throw new Error(`No valid KbPlan JSON (with a valid "changes" array) found in response: ${text.slice(0, 500)}`);
+  const tail = text.length > 1000 ? ` … ${text.slice(-500)}` : text.slice(500);
+  throw new Error(`No valid KbPlan JSON (with a valid "changes" array) found in response: ${text.slice(0, 500)}${tail}`);
 }

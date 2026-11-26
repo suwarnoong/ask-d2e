@@ -312,3 +312,13 @@ test("a failed later batch keeps the earlier batch committed and resumes after i
 test("batchCheckpoint falls back when no PR has a merge time", () => {
   assert.equal(batchCheckpoint([], "2026-01-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z");
 });
+
+test("retries a batch once when Claude returns an unparseable plan", async () => {
+  const kbRoot = makeKbRepo([fixtureEntry()]);
+  let calls = 0;
+  await runRefresh(config(kbRoot), deps({
+    callClaude: async () => (++calls === 1 ? "Now let me create the response: {" : planJson([])),
+  }));
+  assert.equal(calls, 2);
+  assert.equal(loadRegistry(kbRoot)[0].lastRefreshedAt, NOW.toISOString());
+});
