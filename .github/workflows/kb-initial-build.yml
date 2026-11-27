@@ -59,6 +59,7 @@ jobs:
           PROMPT_SPEC_JSON: ${{ inputs.prompt_spec_json }}
           CADENCE: ${{ inputs.cadence }}
           CREATED_BY: ${{ inputs.created_by }}
-          CLAUDE_TIMEOUT_MS: "900000"
+          CLAUDE_TIMEOUT_MS: "1800000"
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "64000"
           DEPLOY_HOOK_URL: ${{ secrets.DEPLOY_HOOK_URL }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
