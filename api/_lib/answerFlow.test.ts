@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildAnswerBlocks } from "./answerFlow.js";
+import { buildAnswerBlocks, SHOW_TECHNICAL } from "./answerFlow.js";
 
 test("buildAnswerBlocks caps the packed question in the button value at ~1900 chars", () => {
   const longQuestion = "q".repeat(3000);
@@ -27,4 +27,21 @@ test("buildAnswerBlocks keeps every section within Slack's 3000-char limit for a
   const sections = blocks.filter((b) => b.type === "section") as any[];
   assert.ok(sections.every((b) => b.text.text.length <= 3000 && b.text.text.trim().length > 0));
   assert.ok(sections[0].text.text.endsWith("…*"));
+});
+
+test("buildAnswerBlocks puts the other version in a toggle button before 👍/👎", () => {
+  const blocks = buildAnswerBlocks("why?", "plain", true, { action: SHOW_TECHNICAL, other: "*Likely cause* x" });
+  const actions = blocks.find((b) => b.type === "actions") as any;
+  assert.deepEqual(
+    actions.elements.map((e: any) => [e.action_id, e.text.text]),
+    [[SHOW_TECHNICAL, "🔧 Show technical details"], ["feedback_up", "👍"], ["feedback_down", "👎"]],
+  );
+  assert.equal(actions.elements[0].value, "*Likely cause* x");
+});
+
+test("buildAnswerBlocks appends technical details when they are too long for a button", () => {
+  const blocks = buildAnswerBlocks("why?", "plain", true, { action: SHOW_TECHNICAL, other: "t".repeat(2100) });
+  const actions = blocks.find((b) => b.type === "actions") as any;
+  assert.equal(actions.elements.length, 2);
+  assert.match(JSON.stringify(blocks), /Technical details/);
 });

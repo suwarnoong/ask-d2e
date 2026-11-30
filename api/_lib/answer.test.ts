@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAllRepoKbs, answerQuestion, userContent, NO_KB_MATCH, condenseAnswer, CLAUDE_CODE_IDENTITY } from "./answer.js";
+import { readAllRepoKbs, answerQuestion, userContent, NO_KB_MATCH, condenseAnswer, splitCondensed, CLAUDE_CODE_IDENTITY } from "./answer.js";
 
 function makeFixtureRoot(repoNames: string[]): string {
   const root = mkdtempSync(join(tmpdir(), "answer-root-"));
@@ -375,19 +375,30 @@ function fixedClient(reply: string | Error) {
 
 test("condenseAnswer leaves short drafts alone", async () => {
   const { client, calls } = fixedClient("rewritten");
-  assert.equal(await condenseAnswer(client, "m", false, "q", "short answer"), "short answer");
+  assert.deepEqual(await condenseAnswer(client, "m", false, "q", "short answer"), { text: "short answer" });
   assert.equal(calls.length, 0);
 });
 
-test("condenseAnswer rewrites long drafts and keeps the OAuth identity first", async () => {
-  const { client, calls } = fixedClient("*Likely cause:* x.");
-  assert.equal(await condenseAnswer(client, "m", true, "why?", "d".repeat(2000)), "*Likely cause:* x.");
+test("condenseAnswer returns both versions from one call and keeps the OAuth identity first", async () => {
+  const { client, calls } = fixedClient("*What's happening* plain.\n---TECHNICAL---\n*Likely cause* tech.");
+  assert.deepEqual(await condenseAnswer(client, "m", true, "why?", "d".repeat(2000)), {
+    text: "*What's happening* plain.",
+    technical: "*Likely cause* tech.",
+  });
+  assert.equal(calls.length, 1);
   assert.equal(calls[0].system[0].text, CLAUDE_CODE_IDENTITY);
   assert.equal(calls[0].tools, undefined);
 });
 
 test("condenseAnswer falls back to the draft when the rewrite fails", async () => {
   const draft = "d".repeat(2000);
-  assert.equal(await condenseAnswer(fixedClient(new Error("boom")).client, "m", false, "q", draft), draft);
-  assert.equal(await condenseAnswer(fixedClient("").client, "m", false, "q", draft), draft);
+  assert.deepEqual(await condenseAnswer(fixedClient(new Error("boom")).client, "m", false, "q", draft), { text: draft });
+  assert.deepEqual(await condenseAnswer(fixedClient("").client, "m", false, "q", draft), { text: draft });
+});
+
+test("splitCondensed tolerates a missing or one-sided separator", () => {
+  assert.deepEqual(splitCondensed("only one"), { text: "only one" });
+  assert.deepEqual(splitCondensed("---TECHNICAL---\ntech"), { text: "tech" });
+  assert.deepEqual(splitCondensed("plain\n---TECHNICAL---\n"), { text: "plain" });
+  assert.equal(splitCondensed("  "), null);
 });

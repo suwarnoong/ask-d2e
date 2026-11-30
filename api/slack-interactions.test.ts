@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { routeInteraction, packFixContext, unpackFixContext, buildConfirmationBlocks, soleActiveRepo } from "./slack-interactions.js";
+import { routeInteraction, packFixContext, unpackFixContext, buildConfirmationBlocks, soleActiveRepo, buildToggledBlocks } from "./slack-interactions.js";
+import { buildAnswerBlocks, SHOW_SIMPLE, SHOW_TECHNICAL } from "./_lib/answerFlow.js";
 import type { Block } from "../src/shared/slackBlocks.js";
 import type { RegistryEntry } from "../src/kb/registry.js";
 
@@ -88,4 +89,30 @@ test("soleActiveRepo returns the name when exactly one active repo", () => {
 test("soleActiveRepo returns null with zero or multiple active repos", () => {
   assert.equal(soleActiveRepo([]), null);
   assert.equal(soleActiveRepo([regEntry("a"), regEntry("b")]), null);
+});
+
+test("toggle buttons route to the toggle handler", () => {
+  assert.equal(routeInteraction(SHOW_TECHNICAL), "toggle");
+  assert.equal(routeInteraction(SHOW_SIMPLE), "toggle");
+});
+
+const answerBlocks = () => buildAnswerBlocks("why blank?", "plain text", true, { action: SHOW_TECHNICAL, other: "tech text" });
+const sectionTexts = (blocks: Block[]) => blocks.filter((b) => b.type === "section").map((b: any) => b.text.text);
+const actionIds = (blocks: Block[]) => blocks.filter((b) => b.type === "actions").flatMap((b: any) => b.elements.map((e: any) => e.action_id));
+
+test("buildToggledBlocks swaps the versions both ways", () => {
+  const technical = buildToggledBlocks(answerBlocks(), SHOW_TECHNICAL, "tech text")!;
+  assert.deepEqual(sectionTexts(technical), ["*Q: why blank?*", "tech text"]);
+  assert.deepEqual(actionIds(technical), [SHOW_SIMPLE, "feedback_up", "feedback_down"]);
+  const simple = buildToggledBlocks(technical, SHOW_SIMPLE, "plain text")!;
+  assert.deepEqual(simple, answerBlocks());
+});
+
+test("feedback keeps the toggle, and toggling afterwards keeps the confirmation", () => {
+  const confirmed = buildConfirmationBlocks(answerBlocks(), "✅ Thanks");
+  assert.deepEqual(actionIds(confirmed), [SHOW_TECHNICAL]);
+  const toggled = buildToggledBlocks(confirmed, SHOW_TECHNICAL, "tech text")!;
+  assert.deepEqual(sectionTexts(toggled), ["*Q: why blank?*", "tech text"]);
+  assert.deepEqual(actionIds(toggled), [SHOW_SIMPLE]);
+  assert.equal(toggled.at(-1)!.type, "context");
 });

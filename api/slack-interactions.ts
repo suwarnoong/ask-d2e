@@ -7,10 +7,11 @@ import { loadRegistry, type RegistryEntry } from "../src/kb/registry.js";
 import { buildCorrectDispatchPayload } from "./_lib/selfHeal.js";
 import { readRawBody } from "./_lib/rawBody.js";
 import type { Block } from "../src/shared/slackBlocks.js";
+import { buildAnswerBlocks, SHOW_SIMPLE, SHOW_TECHNICAL } from "./_lib/answerFlow.js";
 
 export const config = { api: { bodyParser: false } };
 
-export type InteractionRoute = "thanks" | "notify-admin" | "admin-confirm" | "admin-dismiss" | "ignored";
+export type InteractionRoute = "thanks" | "notify-admin" | "admin-confirm" | "admin-dismiss" | "toggle" | "ignored";
 
 export function routeInteraction(actionId: string): InteractionRoute {
   switch (actionId) {
@@ -22,9 +23,42 @@ export function routeInteraction(actionId: string): InteractionRoute {
       return "admin-confirm";
     case "admin_fix_dismiss":
       return "admin-dismiss";
+    case SHOW_TECHNICAL:
+    case SHOW_SIMPLE:
+      return "toggle";
     default:
       return "ignored";
   }
+}
+
+type ButtonElement = { action_id?: string; value?: string };
+
+function actionButtons(blocks: Block[]): ButtonElement[] {
+  return blocks
+    .filter((b): b is Extract<Block, { type: "actions" }> => b.type === "actions")
+    .flatMap((b) => b.elements as ButtonElement[]);
+}
+
+// Swaps an answer message between its simple and technical versions: the clicked button's value
+// is the version to show, and the version currently shown becomes the new button's value.
+export function buildToggledBlocks(messageBlocks: Block[], actionId: string, shownNext: string): Block[] | null {
+  const sections = messageBlocks.filter((b): b is Extract<Block, { type: "section" }> => b.type === "section");
+  if (sections.length < 2) return null;
+  const feedbackQuestion = actionButtons(messageBlocks).find((e) => e.action_id === "feedback_up")?.value;
+  const question = feedbackQuestion ?? sections[0].text.text.replace(/^\*Q: /, "").replace(/\*$/, "");
+  const shownNow = sections.slice(1).map((b) => b.text.text).join("\n");
+  const next = actionId === SHOW_TECHNICAL ? SHOW_SIMPLE : SHOW_TECHNICAL;
+  const blocks = buildAnswerBlocks(question, shownNext, true, { action: next, other: shownNow });
+  if (feedbackQuestion) return blocks;
+  // Feedback was already given: keep its confirmation instead of offering 👍/👎 again.
+  return [
+    ...blocks.map((b): Block =>
+      b.type === "actions"
+        ? { ...b, elements: (b.elements as ButtonElement[]).filter((e) => !e.action_id?.startsWith("feedback_")) }
+        : b,
+    ),
+    ...messageBlocks.filter((b) => b.type === "context"),
+  ];
 }
 
 // When citation/classification can't pin down a repo but there's exactly one active repo
@@ -76,8 +110,10 @@ export function unpackFixContext(value: string): FixContext | null {
 // Rebuilds a bot-owned message's blocks for the post-click state: strips the feedback/admin
 // buttons (so they can't be double-clicked) and appends a small confirmation line.
 export function buildConfirmationBlocks(messageBlocks: Block[], confirmationText: string): Block[] {
+  const toggles = actionButtons(messageBlocks).filter((e) => e.action_id === SHOW_TECHNICAL || e.action_id === SHOW_SIMPLE);
   return [
     ...messageBlocks.filter((b) => b.type !== "actions"),
+    ...(toggles.length ? [{ type: "actions" as const, elements: toggles }] : []),
     { type: "context", elements: [{ type: "mrkdwn", text: confirmationText }] },
   ];
 }
@@ -211,10 +247,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // it's safe to rebuild blocks or must fall back to an ephemeral reply.
   const hasMessage = Boolean(payload.message);
   const messageBlocks: Block[] | null = hasMessage ? ((payload.message?.blocks ?? []) as Block[]) : null;
-  const answerText = (messageBlocks ?? [])
-    .filter((b): b is Extract<Block, { type: "section" }> => b.type === "section")
-    .map((b) => b.text.text)
-    .join("\n");
+  // Include the hidden version behind the toggle: the simple answer carries no citations, and
+  // the 👎 flow resolves the repo to correct from them.
+  const answerText = [
+    ...(messageBlocks ?? [])
+      .filter((b): b is Extract<Block, { type: "section" }> => b.type === "section")
+      .map((b) => b.text.text),
+    ...actionButtons(messageBlocks ?? [])
+      .filter((e) => e.action_id === SHOW_TECHNICAL || e.action_id === SHOW_SIMPLE)
+      .map((e) => e.value ?? ""),
+  ].join("\n");
   const responseUrl = (payload.response_url as string) ?? "";
   const channelId = payload.channel?.id ?? "";
   const messageTs = payload.message?.ts ?? "";
@@ -239,6 +281,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       channelId,
       messageTs,
       actionValue,
+      actionId,
     ),
   );
 }
@@ -255,6 +298,7 @@ async function processInteraction(
   channelId: string,
   messageTs: string,
   actionValue: string,
+  actionId: string,
 ): Promise<void> {
   const confirm = (text: string) => confirmClick({ botToken, channelId, messageTs, messageBlocks, responseUrl, text });
 
@@ -276,6 +320,16 @@ async function processInteraction(
         repoName = soleActiveRepo(registry);
       }
       await notifyAdminsOfFlag(botToken, userId, question, answerText, repoName, channelId, messageTs);
+      return;
+    }
+
+    if (route === "toggle") {
+      const blocks = messageBlocks ? buildToggledBlocks(messageBlocks, actionId, actionValue) : null;
+      if (blocks) {
+        await updateMessage({ botToken, channel: channelId, ts: messageTs, text: actionValue, blocks });
+      } else {
+        await postEphemeral(responseUrl, actionValue);
+      }
       return;
     }
 

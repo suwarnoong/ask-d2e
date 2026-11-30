@@ -201,32 +201,59 @@ export function userContent(question: string, attachments: LoadedImages): unknow
   ];
 }
 
+export const TECHNICAL_SEPARATOR = "---TECHNICAL---";
+
 const CONDENSE_INSTRUCTIONS = `
-Rewrite the draft Slack answer below so it is short, without losing correctness.
-- Keep every fact, conclusion, command and cited path the draft relies on; add nothing new,
-  and keep each cited path in its backticks exactly as written.
-- Drop narration ("Now I have the picture", "Based on the code"), step-by-step code walks,
-  pasted code or SQL (cite file:line instead), headings, and repetition.
-- For a troubleshooting answer use exactly: *Likely cause:* one sentence. *Why:* one or two
-  sentences with the file:line. *Check:* one code line. *Fix:* one line per outcome. Then one
-  line listing the sources.
-- Otherwise answer in 1-3 sentences plus the sources.
-- At most ~150 words. Slack mrkdwn: *single asterisks* for bold, no # headings.
-Reply with the rewritten answer only.
+Rewrite the draft Slack answer below into two short versions, without losing correctness.
+Both versions: keep every fact and conclusion the draft relies on and add nothing new; drop
+narration ("Now I have the picture"), step-by-step code walks, pasted code or SQL, headings
+and repetition. Slack mrkdwn: *single asterisks* for bold, no # headings.
+
+First, the plain version for readers who are not software engineers (at most ~90 words):
+- No code, SQL, file paths, table names or API names. Explain any unavoidable term in a few
+  everyday words. Keep names the user will see on screen (dataset, schema, page names).
+- For a troubleshooting answer use exactly: *What's happening* then one or two sentences,
+  and *What you can do* then the steps they can take in the app, or "Ask your D2E
+  administrator to …" naming the check or change, when it needs an administrator.
+- Otherwise answer in 1-3 plain sentences.
+
+Then a line containing only ${TECHNICAL_SEPARATOR}, then the technical version (at most ~150 words):
+- Keep each cited path in its backticks exactly as written; cite file:line instead of code.
+- For a troubleshooting answer use exactly: *Likely cause* one sentence. *Why* one or two
+  sentences with the file:line. *How to check* one code line. *How to fix* one line per
+  outcome. *Sources* the cited paths.
+- Otherwise answer in 1-3 sentences plus *Sources*.
+Reply with the two versions only.
 `.trim();
 
+export interface CondensedAnswer {
+  text: string;
+  technical?: string;
+}
+
+export function splitCondensed(output: string): CondensedAnswer | null {
+  const at = output.indexOf(TECHNICAL_SEPARATOR);
+  if (at < 0) return output.trim() ? { text: output.trim() } : null;
+  const text = output.slice(0, at).trim();
+  const technical = output.slice(at + TECHNICAL_SEPARATOR.length).trim();
+  if (!text) return technical ? { text: technical } : null;
+  return technical ? { text, technical } : { text };
+}
+
+// One tool-free call returns both versions, so a long answer costs a single extra request and
+// the Slack toggle never needs the model again.
 export async function condenseAnswer(
   client: AnthropicLikeClient,
   model: string,
   usingOauth: boolean,
   question: string,
   draft: string,
-): Promise<string> {
-  if (draft.length <= Number(process.env.CONDENSE_OVER_CHARS ?? 900)) return draft;
+): Promise<CondensedAnswer> {
+  if (draft.length <= Number(process.env.CONDENSE_OVER_CHARS ?? 900)) return { text: draft };
   try {
     const res = await client.messages.create({
       model,
-      max_tokens: 1024,
+      max_tokens: 1500,
       system: [
         ...(usingOauth ? [{ type: "text", text: CLAUDE_CODE_IDENTITY }] : []),
         { type: "text", text: CONDENSE_INSTRUCTIONS },
@@ -235,20 +262,20 @@ export async function condenseAnswer(
         { role: "user", content: `Question:\n${question.slice(0, 4000)}\n\nDraft answer:\n${draft}` },
       ],
     });
-    const text = (res.content ?? [])
+    const output = (res.content ?? [])
       .filter((b) => b.type === "text" && typeof b.text === "string")
       .map((b) => b.text as string)
-      .join("")
-      .trim();
-    return text || draft;
+      .join("");
+    return splitCondensed(output) ?? { text: draft };
   } catch (err) {
     console.error(`condense failed, using the draft: ${(err as Error).message}`);
-    return draft;
+    return { text: draft };
   }
 }
 
 export interface AnswerResult {
   text: string;
+  technical?: string;
   covered: boolean;
   filesRead: string[];
   truncated: boolean;
@@ -308,8 +335,14 @@ export async function answerQuestion(
   const draft = covered
     ? outcome.text
     : (outcome.text.slice(0, match.index) + outcome.text.slice(match.index! + match[0].length)).replace(/^\s+/, "");
-  const body = await condenseAnswer(anthropic, model, usingOauth, parsed.question, draft);
-  const text = resolution.caveat ? `${resolution.caveat}\n\n${body}` : body;
+  const condensed = await condenseAnswer(anthropic, model, usingOauth, parsed.question, draft);
+  const withCaveat = (t: string) => (resolution.caveat ? `${resolution.caveat}\n\n${t}` : t);
 
-  return { text, covered, filesRead: outcome.filesRead, truncated: outcome.truncated };
+  return {
+    text: withCaveat(condensed.text),
+    ...(condensed.technical ? { technical: withCaveat(condensed.technical) } : {}),
+    covered,
+    filesRead: outcome.filesRead,
+    truncated: outcome.truncated,
+  };
 }
