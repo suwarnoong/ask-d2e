@@ -5,16 +5,21 @@ import { maybeStartSelfHeal } from "./selfHeal.js";
 import { postMessage, type Turn } from "./slackApi.js";
 import type { LoadedImages } from "./slackImages.js";
 
+// Slack rejects a section over 3000 chars with invalid_blocks; the asker already sees the full question.
+const QUESTION_HEADER_MAX = 300;
+
 // The one place answer messages are built — shared by @mention, DM, thread follow-up, and /ask
 // so all four render identically (question header, chunked answer, 👍/👎 buttons).
 export function buildAnswerBlocks(question: string, answerText: string, covered: boolean): Block[] {
   const mrkdwn = toSlackMrkdwn(answerText);
   const chunks = chunkText(mrkdwn);
   const packedValue = question.slice(0, 1900);
+  const oneLine = question.replace(/\s+/g, " ").trim();
+  const header = oneLine.length > QUESTION_HEADER_MAX ? `${oneLine.slice(0, QUESTION_HEADER_MAX)}…` : oneLine;
 
   return [
-    { type: "section", text: { type: "mrkdwn", text: `*Q: ${question}*` } },
-    ...chunks.map((c): Block => ({ type: "section", text: { type: "mrkdwn", text: c } })),
+    { type: "section", text: { type: "mrkdwn", text: `*Q: ${header}*` } },
+    ...chunks.filter((c) => c.trim()).map((c): Block => ({ type: "section", text: { type: "mrkdwn", text: c } })),
     {
       type: "actions",
       elements: [

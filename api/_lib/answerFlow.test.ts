@@ -21,3 +21,10 @@ test("buildAnswerBlocks still includes feedback buttons for an uncovered answer"
   const blocks = buildAnswerBlocks("obscure question", "not covered", false);
   assert.ok(blocks.some((b) => b.type === "actions"));
 });
+
+test("buildAnswerBlocks keeps every section within Slack's 3000-char limit for a long question", () => {
+  const blocks = buildAnswerBlocks("q".repeat(4558), "a\n   \n" + "b".repeat(5000), true);
+  const sections = blocks.filter((b) => b.type === "section") as any[];
+  assert.ok(sections.every((b) => b.text.text.length <= 3000 && b.text.text.trim().length > 0));
+  assert.ok(sections[0].text.text.endsWith("…*"));
+});
