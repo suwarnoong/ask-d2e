@@ -253,7 +253,7 @@ Then a line containing only ${TECHNICAL_SEPARATOR}, then the technical version (
   sentences with the file:line. *How to check* one code line. *How to fix* one line per
   outcome. *Sources* the cited paths.
 - Otherwise answer in 1-3 sentences plus *Sources*.
-Reply with the two versions only.
+Reply with the two versions only: no labels such as "Plain version", and do not repeat the question.
 `.trim();
 
 export interface CondensedAnswer {
