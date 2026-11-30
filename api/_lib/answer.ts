@@ -10,6 +10,7 @@ import { loadFaq, renderFaqForPrompt } from "../../src/kb/faq.js";
 import { loadSnapshotRegistry } from "../../src/kb/snapshots.js";
 import { parseSnapshotOverride, resolveSnapshot } from "../../src/kb/versionRouting.js";
 import { runRetrievalLoop } from "./retrievalLoop.js";
+import type { LoadedImages } from "./slackImages.js";
 
 export function readAllRepoKbs(root: string = process.cwd() + "/knowledge-base"): KbFile[] {
   let names: string[];
@@ -142,6 +143,22 @@ export function loadManifestText(root: string, snapshotId: string): string {
   return text;
 }
 
+// Images go before the text, as the Messages API recommends; images that could not be fetched are
+// named in the text so the model says so instead of guessing what they showed.
+export function userContent(question: string, attachments: LoadedImages): unknown {
+  const { images, failed } = attachments;
+  if (images.length === 0 && failed === 0) return question;
+  const notes = [
+    question || "Please look at the attached image(s) and answer what they are asking about.",
+    failed > 0 ? `[${failed} attached image(s) could not be loaded. Tell the user you could not see them.]` : "",
+  ].filter(Boolean);
+  if (images.length === 0) return notes.join("\n\n");
+  return [
+    ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.media_type, data: img.data } })),
+    { type: "text", text: notes.join("\n\n") },
+  ];
+}
+
 export interface AnswerResult {
   text: string;
   covered: boolean;
@@ -154,6 +171,7 @@ export async function answerQuestion(
   history: Turn[] = [],
   client?: AnthropicLikeClient,
   snapshotId: string = DEFAULT_SNAPSHOT_ID,
+  attachments: LoadedImages = { images: [], failed: 0 },
 ): Promise<AnswerResult> {
   const usingOauth = Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN);
   const anthropic = client ?? (makeClient() as unknown as AnthropicLikeClient);
@@ -179,7 +197,7 @@ export async function answerQuestion(
 
   const messages = [
     ...history.map((t) => ({ role: t.role as string, content: t.text as unknown })),
-    { role: "user", content: parsed.question as unknown },
+    { role: "user", content: userContent(parsed.question, attachments) },
   ];
 
   const outcome = await runRetrievalLoop({

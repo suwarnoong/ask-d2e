@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { waitUntil } from "@vercel/functions";
 import { verifySlackSignature } from "../src/shared/slackAuth.js";
 import { getThreadReplies, getThreadMessages, getBotUserId, postMessage, stripMention, mapHistoryToTurns, type SlackHistoryMessage } from "./_lib/slackApi.js";
+import { loadSlackImages, type SlackFile } from "./_lib/slackImages.js";
 import { answerInThread } from "./_lib/answerFlow.js";
 import { readRawBody } from "./_lib/rawBody.js";
 
@@ -23,6 +24,7 @@ export interface SlackEventPayload {
     text?: string;
     ts?: string;
     thread_ts?: string;
+    files?: SlackFile[];
   };
 }
 
@@ -46,7 +48,8 @@ export function classifyEvent(payload: SlackEventPayload, botUserId: string, isR
   if (event.type === "app_mention") return "app_mention";
 
   if (event.type === "message") {
-    if (event.subtype) return "ignored"; // edits, joins, deletes, etc. — not a user message
+    // edits, joins, deletes, etc. are not user messages; file_share is a message with attachments.
+    if (event.subtype && event.subtype !== "file_share") return "ignored";
     if (event.channel_type === "im") return "dm_question"; // a DM is a direct question — no @mention needed
     const text = event.text ?? "";
     // Tags the bot → let the app_mention event handle it, so we don't answer twice.
@@ -128,12 +131,13 @@ async function processEvent(
     // asking message (its thread if it's already in one). No @mention needed inside a DM.
     if (classification === "app_mention" || classification === "dm_question") {
       const question = stripMention(event.text ?? "", botUserId);
+      const attachments = await loadSlackImages(event.files, botToken);
       const parentThreadTs = event.thread_ts ?? event.ts!;
       const isFollowUp = event.thread_ts !== undefined && event.thread_ts !== event.ts;
       const history = isFollowUp
         ? await getThreadReplies(botToken, event.channel!, parentThreadTs, botUserId, event.ts)
         : [];
-      await answerInThread({ botToken, channel: event.channel!, question, history, parentThreadTs });
+      await answerInThread({ botToken, channel: event.channel!, question, history, parentThreadTs, attachments });
       return;
     }
 
@@ -149,7 +153,8 @@ async function processEvent(
       }
       const history = mapHistoryToTurns(messages, botUserId, event.ts);
       const question = stripMention(event.text ?? "", botUserId);
-      await answerInThread({ botToken, channel: event.channel!, question, history, parentThreadTs });
+      const attachments = await loadSlackImages(event.files, botToken);
+      await answerInThread({ botToken, channel: event.channel!, question, history, parentThreadTs, attachments });
       return;
     }
   } catch (err) {

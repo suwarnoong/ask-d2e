@@ -43,3 +43,18 @@ test("stripMention removes a known bot user id mention", () => {
 test("stripMention removes any bot-shaped mention when botUserId is unknown", () => {
   assert.equal(stripMention("<@U12345ABC> hello", undefined), "hello");
 });
+
+test("mapHistoryToTurns keeps file_share messages and notes their images", () => {
+  const turns = mapHistoryToTurns(
+    [
+      { ts: "1", user: "U1", subtype: "file_share", text: "see this", files: [{ mimetype: "image/png" }, { mimetype: "image/jpeg" }] },
+      { ts: "2", user: "U1", subtype: "file_share", text: "", files: [{ mimetype: "image/png" }] },
+      { ts: "3", user: "U1", subtype: "channel_join", text: "joined" },
+    ],
+    "UBOT",
+  );
+  assert.deepEqual(turns, [
+    { role: "user", text: "see this\n[attached 2 image(s), not shown]" },
+    { role: "user", text: "[attached 1 image(s), not shown]" },
+  ]);
+});

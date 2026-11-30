@@ -3,6 +3,7 @@ import { hasKbCitation } from "../../src/kb/repoResolution.js";
 import { answerQuestion } from "./answer.js";
 import { maybeStartSelfHeal } from "./selfHeal.js";
 import { postMessage, type Turn } from "./slackApi.js";
+import type { LoadedImages } from "./slackImages.js";
 
 // The one place answer messages are built — shared by @mention, DM, thread follow-up, and /ask
 // so all four render identically (question header, chunked answer, 👍/👎 buttons).
@@ -35,13 +36,15 @@ export interface AnswerFlowArgs {
   // /ask only: if the bot isn't a member of the channel, chat.postMessage fails, so deliver via
   // response_url instead (which works regardless of membership). @mention/DM never need this.
   responseUrlFallback?: string;
+  attachments?: LoadedImages;
 }
 
 // The single shared answer flow for every entry point: post a "Looking that up..." ack, generate
 // the answer, post it (as a real bot-owned message so 👍/👎 can be confirmed in place), and
 // self-heal only on a genuine, uncited miss.
 export async function answerInThread(args: AnswerFlowArgs): Promise<void> {
-  const { botToken, channel, question, history, parentThreadTs, responseUrlFallback } = args;
+  const { botToken, channel, question, history, parentThreadTs, responseUrlFallback, attachments } = args;
+  const shownQuestion = question || (attachments?.images.length || attachments?.failed ? "(image)" : question);
 
   let ackTs: string;
   try {
@@ -50,14 +53,14 @@ export async function answerInThread(args: AnswerFlowArgs): Promise<void> {
     // Bot isn't in the channel (chat.postMessage → channel_not_found). /ask can still deliver
     // via response_url; other entry points can't reach here (they require channel membership).
     if (!responseUrlFallback) throw err;
-    const result = await answerQuestion(question, history);
-    const blocks = buildAnswerBlocks(question, result.text, result.covered);
+    const result = await answerQuestion(question, history, undefined, undefined, attachments);
+    const blocks = buildAnswerBlocks(shownQuestion, result.text, result.covered);
     await fetch(responseUrlFallback, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ response_type: "in_channel", blocks, text: result.text }),
     });
-    if (!result.covered && !hasKbCitation(result.text)) {
+    if (question && !result.covered && !hasKbCitation(result.text)) {
       await maybeStartSelfHeal({ question, respondViaResponseUrl: responseUrlFallback });
     }
     return;
@@ -65,11 +68,11 @@ export async function answerInThread(args: AnswerFlowArgs): Promise<void> {
 
   // Reply in the existing thread if there is one; otherwise thread the answer under our ack.
   const threadTs = parentThreadTs ?? ackTs;
-  const result = await answerQuestion(question, history);
-  const blocks = buildAnswerBlocks(question, result.text, result.covered);
+  const result = await answerQuestion(question, history, undefined, undefined, attachments);
+  const blocks = buildAnswerBlocks(shownQuestion, result.text, result.covered);
   await postMessage({ botToken, channel, text: result.text, blocks, thread_ts: threadTs });
 
-  if (!result.covered && !hasKbCitation(result.text)) {
+  if (question && !result.covered && !hasKbCitation(result.text)) {
     await maybeStartSelfHeal({ question, slackChannel: channel, slackThreadTs: threadTs });
   }
 }

@@ -1,3 +1,5 @@
+import type { SlackFile } from "./slackImages.js";
+
 export interface Turn {
   role: "user" | "assistant";
   text: string;
@@ -9,6 +11,7 @@ export interface SlackHistoryMessage {
   user?: string;
   bot_id?: string;
   subtype?: string;
+  files?: SlackFile[];
 }
 
 export function stripMention(text: string, botUserId?: string): string {
@@ -24,12 +27,14 @@ export function mapHistoryToTurns(
   const turns: Turn[] = [];
   for (const msg of messages) {
     if (excludeTs && msg.ts === excludeTs) continue;
-    if (msg.subtype) continue;
+    if (msg.subtype && msg.subtype !== "file_share") continue;
     const isBot = Boolean(msg.bot_id) || (botUserId !== undefined && msg.user === botUserId);
     if (isBot) {
       turns.push({ role: "assistant", text: msg.text });
     } else {
-      turns.push({ role: "user", text: stripMention(msg.text, botUserId) });
+      const imageCount = (msg.files ?? []).filter((f) => (f.mimetype ?? "").startsWith("image/")).length;
+      const note = imageCount ? `[attached ${imageCount} image(s), not shown]` : "";
+      turns.push({ role: "user", text: [stripMention(msg.text, botUserId), note].filter(Boolean).join("\n") || "(no text)" });
     }
   }
   return turns;

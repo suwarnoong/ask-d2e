@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAllRepoKbs, answerQuestion, NO_KB_MATCH } from "./answer.js";
+import { readAllRepoKbs, answerQuestion, userContent, NO_KB_MATCH } from "./answer.js";
 
 function makeFixtureRoot(repoNames: string[]): string {
   const root = mkdtempSync(join(tmpdir(), "answer-root-"));
@@ -328,4 +328,31 @@ test("an unsupported version is answered from the nearest release with an explic
     if (prev === undefined) delete process.env.KB_ROOT;
     else process.env.KB_ROOT = prev;
   }
+});
+
+test("userContent is plain text when there are no attachments", () => {
+  assert.equal(userContent("hi", { images: [], failed: 0 }), "hi");
+});
+
+test("userContent puts images before the text and names images that failed to load", () => {
+  const content = userContent("what is this?", { images: [{ media_type: "image/png", data: "AAA" }], failed: 1 }) as any[];
+  assert.deepEqual(content[0], { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } });
+  assert.equal(content[1].type, "text");
+  assert.match(content[1].text, /^what is this\?/);
+  assert.match(content[1].text, /1 attached image\(s\) could not be loaded/);
+});
+
+test("userContent with only failed images tells the model it could not see them", () => {
+  assert.match(userContent("", { images: [], failed: 2 }) as string, /2 attached image\(s\) could not be loaded/);
+});
+
+test("answerQuestion sends attached images to the model", async () => {
+  let sent: any;
+  const stubClient = {
+    messages: { create: async (req: any) => { sent = req; return { content: [{ type: "text", text: "It shows a 401 error." }] }; } },
+  };
+  await answerQuestion("", [], stubClient as any, undefined, { images: [{ media_type: "image/jpeg", data: "BBB" }], failed: 0 });
+  const last = sent.messages[sent.messages.length - 1];
+  assert.equal(last.content[0].type, "image");
+  assert.match(last.content[1].text, /attached image/);
 });

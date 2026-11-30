@@ -60,6 +60,11 @@ test("a message with a subtype (edit/join/bot) is ignored", () => {
   assert.equal(classifyEvent(payload, BOT, false), "ignored");
 });
 
+test("a DM with attached images (file_share) is a question", () => {
+  const payload = { type: "event_callback", event: { type: "message", subtype: "file_share", user: "U1", channel: "D1", channel_type: "im", text: "what is this error?", ts: "5", files: [{ mimetype: "image/png" }] } } as SlackEventPayload;
+  assert.equal(classifyEvent(payload, BOT, false), "dm_question");
+});
+
 test("a message carrying a bot_id is treated as self (loop guard)", () => {
   const payload = { type: "event_callback", event: { type: "message", bot_id: "B1", channel: "C1", channel_type: "channel", text: "x", ts: "5", thread_ts: "1" } } as SlackEventPayload;
   assert.equal(classifyEvent(payload, BOT, false), "self");
