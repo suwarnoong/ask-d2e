@@ -5,7 +5,9 @@ import { readRepoKb, type KbFile } from "../../src/kb/kbFiles.js";
 import type { Turn } from "./slackApi.js";
 import type { AnthropicLikeClient } from "../../src/shared/anthropicLike.js";
 import { buildManifest, renderManifest } from "../../src/kb/manifest.js";
-import { scopeForSnapshot } from "../../src/kb/kbScope.js";
+import { liveScope, scopeForSnapshot } from "../../src/kb/kbScope.js";
+import { buildLiveManifest } from "../../src/kb/snapshotManifest.js";
+import { loadRegistry } from "../../src/kb/registry.js";
 import { loadFaq, renderFaqForPrompt } from "../../src/kb/faq.js";
 import { loadSnapshotRegistry } from "../../src/kb/snapshots.js";
 import { parseSnapshotOverride, resolveSnapshot } from "../../src/kb/versionRouting.js";
@@ -84,9 +86,11 @@ TIER PRECEDENCE — the knowledge base has three tiers of differing authority:
 - Tier 2, the official documentation (snapshots/<id>/docs/**): written by the maintainers.
   For how-to, setup, configuration and troubleshooting questions about a running install,
   tier 2 outranks tier 3. Quote its steps rather than reconstructing them.
-- Tier 3, the generated knowledge base (snapshots/<id>/generated/**): derived from source
-  code. Use it for how things work internally and for cross-component behaviour.
-- The OHDSI WebAPI material (repos/_shared/webapi-contract/**) is an upstream contract
+- Tier 3, the generated knowledge base (snapshots/<id>/generated/** for a release, or
+  repos/<repo>/knowledge-base/** for develop): derived from source code. Use it for how
+  things work internally and for cross-component behaviour. Its troubleshooting/ pages
+  record causes confirmed on real installs; prefer them when the symptoms match.
+- The OHDSI WebAPI material (repos/_shared/webapi-contract/** and repos/webapi/**) is upstream
   specification that Data2Evidence reimplements in Deno. It is NOT shipped in a
   Data2Evidence install. Always label it as contract specification, and never present it
   as the behaviour of a running install.
@@ -171,12 +175,17 @@ function faqText(root: string): string {
  * falls back to building one from whatever repo KBs are on disk, so this works
  * before phase C creates real snapshots.
  */
-export function loadManifestText(root: string, snapshotId: string): string {
-  const cacheKey = `${root}::${snapshotId}`;
+export function loadManifestText(root: string, snapshotId: string, liveRepos: string[] | null = null): string {
+  const cacheKey = `${root}::${snapshotId}::${liveRepos ? "live" : "frozen"}`;
   const cached = manifestCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
   let text: string;
+  if (liveRepos) {
+    text = renderManifest(buildLiveManifest(root, snapshotId, liveRepos));
+    manifestCache.set(cacheKey, text);
+    return text;
+  }
   try {
     const raw = readFileSync(join(root, "snapshots", snapshotId, "manifest.json"), "utf8");
     text = renderManifest(JSON.parse(raw));
@@ -188,6 +197,19 @@ export function loadManifestText(root: string, snapshotId: string): string {
   }
   manifestCache.set(cacheKey, text);
   return text;
+}
+
+// The develop snapshot reads the per-repo KBs that the scheduled refresh and Slack corrections
+// write; release snapshots stay frozen at their generated tier.
+export function liveRepoNames(root: string, snapshotId: string, isDevelop: boolean): string[] | null {
+  if (!isDevelop) return null;
+  try {
+    return loadRegistry(root)
+      .filter((e) => e.status === "active")
+      .map((e) => e.name);
+  } catch {
+    return null;
+  }
 }
 
 // Images go before the text, as the Messages API recommends; images that could not be fetched are
@@ -304,6 +326,10 @@ export async function answerQuestion(
     registry: loadSnapshotRegistry(root),
   });
 
+  const snapshotRegistry = loadSnapshotRegistry(root);
+  const isDevelop =
+    snapshotRegistry.snapshots.find((x) => x.id === resolution.snapshotId)?.isDevelop ?? resolution.snapshotId === DEFAULT_SNAPSHOT_ID;
+  const liveRepos = liveRepoNames(root, resolution.snapshotId, isDevelop);
   const srcRoot = sourceRoot();
   const repos = sourceRepos(srcRoot);
 
@@ -314,7 +340,7 @@ export async function answerQuestion(
     { type: "text" as const, text: faqText(root) },
     {
       type: "text" as const,
-      text: loadManifestText(root, resolution.snapshotId),
+      text: loadManifestText(root, resolution.snapshotId, liveRepos),
       cache_control: { type: "ephemeral" as const },
     },
   ];
@@ -331,7 +357,7 @@ export async function answerQuestion(
     maxTokens: Number(process.env.ANSWER_MAX_TOKENS ?? 4096),
     system,
     messages,
-    scope: scopeForSnapshot(root, resolution.snapshotId),
+    scope: liveRepos ? liveScope(root, resolution.snapshotId, liveRepos) : scopeForSnapshot(root, resolution.snapshotId),
     source: repos.length ? { root: srcRoot, repos } : undefined,
   });
 

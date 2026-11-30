@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectSnapshotFiles, rebuildSnapshotManifest } from "./snapshotManifest.js";
+import { buildLiveManifest, collectLiveFiles, collectSnapshotFiles, rebuildSnapshotManifest } from "./snapshotManifest.js";
 
 function makeSnapshot(): string {
   const root = mkdtempSync(join(tmpdir(), "snap-manifest-"));
@@ -62,4 +62,25 @@ test("rebuildSnapshotManifest is idempotent apart from generatedAt", () => {
   const first = rebuildSnapshotManifest(root, "develop");
   const second = rebuildSnapshotManifest(root, "develop");
   assert.deepEqual(first.entries, second.entries);
+});
+
+test("the live develop index swaps the frozen generated tier for the live repo KBs", () => {
+  const root = mkdtempSync(join(tmpdir(), "live-"));
+  const put = (path: string, body: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), body);
+  };
+  put("snapshots/develop/docs/setup.md", "# Setup\n\nRun it.\n");
+  put("snapshots/develop/troubleshooting.md", "# Troubleshooting\n\nIndex.\n");
+  put("snapshots/develop/generated/d2e/old.md", "# Old\n\nFrozen.\n");
+  put("repos/data2evidence/knowledge-base/troubleshooting/blank.md", "# Blank charts\n\nEmpty vocab.\n");
+  put("repos/trex/knowledge-base/intro.md", "# Trex\n\nIntro.\n");
+
+  const paths = collectLiveFiles(root, "develop", ["data2evidence"]).map((f) => f.path);
+  assert.deepEqual(paths, [
+    "repos/data2evidence/knowledge-base/troubleshooting/blank.md",
+    "snapshots/develop/docs/setup.md",
+    "snapshots/develop/troubleshooting.md",
+  ]);
+  assert.equal(buildLiveManifest(root, "develop", ["data2evidence"]).entries[0].title, "Blank charts");
 });

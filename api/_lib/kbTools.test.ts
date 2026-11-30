@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scopeForSnapshot } from "../../src/kb/kbScope.js";
+import { liveScope, scopeForSnapshot } from "../../src/kb/kbScope.js";
 import { KB_TOOL_DEFS, executeKbTool } from "./kbTools.js";
 
 function makeRoot(): string {
@@ -112,4 +112,12 @@ test("an unknown tool name is a recoverable error", () => {
 
   assert.equal(result.isError, true);
   assert.match(result.content, /unknown tool/i);
+});
+
+test("grep_kb searches a scope prefix that is a single file", () => {
+  const root = mkdtempSync(join(tmpdir(), "kbtools-file-"));
+  mkdirSync(join(root, "snapshots", "develop"), { recursive: true });
+  writeFileSync(join(root, "snapshots", "develop", "troubleshooting.md"), "# T\nNo matching concept\n");
+  const res = executeKbTool("grep_kb", { pattern: "matching concept" }, liveScope(root, "develop", []));
+  assert.equal(res.content, "snapshots/develop/troubleshooting.md:2: No matching concept");
 });

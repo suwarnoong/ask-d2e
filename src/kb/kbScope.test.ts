@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { scopeForSnapshot, isWithinScope, resolveScopedPath } from "./kbScope.js";
+import { liveScope, scopeForSnapshot, isWithinScope, resolveScopedPath } from "./kbScope.js";
 
 const ROOT = "/tmp/kb-root";
 
@@ -65,4 +65,14 @@ test("resolveScopedPath allows a directory, not only markdown", () => {
     resolveScopedPath(scope, "snapshots/develop/docs"),
     resolve(ROOT, "snapshots/develop/docs"),
   );
+});
+
+test("liveScope allows the docs, the troubleshooting index and listed repo KBs, not the frozen tier", () => {
+  const scope = liveScope("/kb", "develop", ["data2evidence"]);
+  assert.equal(isWithinScope(scope, "snapshots/develop/docs/a.md"), true);
+  assert.equal(isWithinScope(scope, "snapshots/develop/troubleshooting.md"), true);
+  assert.equal(isWithinScope(scope, "repos/data2evidence/knowledge-base/x.md"), true);
+  assert.equal(isWithinScope(scope, "repos/_shared/webapi-contract/a.md"), true);
+  assert.equal(isWithinScope(scope, "snapshots/develop/generated/d2e/a.md"), false);
+  assert.equal(isWithinScope(scope, "repos/trex/knowledge-base/x.md"), false);
 });

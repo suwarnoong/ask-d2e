@@ -18,6 +18,24 @@ export function scopeForSnapshot(kbRoot: string, snapshotId: string): KbScope {
   };
 }
 
+/**
+ * Read scope for the live develop snapshot: its official docs and troubleshooting index, plus
+ * the per-repo knowledge bases that the scheduled refresh and Slack corrections keep current,
+ * in place of the snapshot's frozen generated tier.
+ */
+export function liveScope(kbRoot: string, snapshotId: string, repoNames: string[]): KbScope {
+  return {
+    kbRoot,
+    allowedPrefixes: [
+      `snapshots/${snapshotId}/docs`,
+      `snapshots/${snapshotId}/troubleshooting.md`,
+      ...repoNames.map((name) => `repos/${name}/knowledge-base`),
+      "repos/_shared",
+      "curated",
+    ],
+  };
+}
+
 function resolveIfAllowed(scope: KbScope, relPath: string): string | null {
   const root = resolve(scope.kbRoot);
   const target = resolve(root, relPath);

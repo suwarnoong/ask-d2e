@@ -101,6 +101,14 @@ function readKbFile(input: Record<string, unknown>, scope: KbScope): KbToolResul
 }
 
 function collectMarkdown(dir: string, out: string[]): void {
+  if (dir.endsWith(".md")) {
+    try {
+      if (statSync(dir).isFile()) out.push(dir);
+    } catch {
+      // Missing file: nothing to search.
+    }
+    return;
+  }
   let entries: string[];
   try {
     entries = readdirSync(dir);

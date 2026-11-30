@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import type { KbFile } from "./kbFiles.js";
+import { readRepoKb, type KbFile } from "./kbFiles.js";
 import { buildManifest, extractTitle, type KbManifest } from "./manifest.js";
 import { summariseDoc } from "./buildDocsTier.js";
 
@@ -43,6 +43,22 @@ export function collectSnapshotFiles(kbRoot: string, snapshotId: string): KbFile
     path: relative(kbRoot, abs).split(sep).join("/"),
     content: readFileSync(abs, "utf8"),
   }));
+}
+
+/** Files for the live develop snapshot: its docs tier and troubleshooting index plus the live repo KBs. */
+export function collectLiveFiles(kbRoot: string, snapshotId: string, repoNames: string[]): KbFile[] {
+  const snapshotFiles = collectSnapshotFiles(kbRoot, snapshotId).filter(
+    (f) => !f.path.startsWith(`snapshots/${snapshotId}/generated/`),
+  );
+  return [...snapshotFiles, ...repoNames.flatMap((name) => readRepoKb(kbRoot, name))].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+}
+
+export function buildLiveManifest(kbRoot: string, snapshotId: string, repoNames: string[]): KbManifest {
+  return buildManifest(snapshotId, collectLiveFiles(kbRoot, snapshotId, repoNames), (file) =>
+    summariseDoc({ outPath: file.path, sourcePath: file.path, title: extractTitle(file.content), content: file.content }),
+  );
 }
 
 export function rebuildSnapshotManifest(kbRoot: string, snapshotId: string): KbManifest {
