@@ -62,6 +62,11 @@ Rules:
   - *Check:* the single most decisive command or query, in one code line.
   - *Fix:* one line per outcome.
   - Optionally one line for anything else in the screenshots that looks off.
+  Choosing the cause: pick the one that explains the exact pattern — why these charts fail
+  while others on the same dataset work. Compare what the failing and working queries read
+  (results, vocabulary or CDM schema) against the schemas set on the dataset. Do not name as
+  the cause something the user says they already did successfully (e.g. re-ran the cache)
+  unless the code shows why it would not help.
 - Cite the EXACT source path(s) you read, each wrapped in its own backticks and written
   exactly as the index shows it — e.g. \`snapshots/develop/docs/2-admin_guide/5-setup/0-system-setup/cli.md\`
   or \`curated/faq/faq-03.md\`. If you used more than one, give each its own backticks
