@@ -26,7 +26,8 @@ distinguish the two.
 
 Scopes the Slack app manifest needs (see `docs/design/06-deployment-showcase.md` and
 `docs/design/02-admin-wizard.md`): `commands`, `app_mentions:read`, `chat:write`, `im:write`,
-`im:history` (new, for the admin wizard), `channels:history`. Event subscriptions: `app_mention`,
+`im:history` (new, for the admin wizard), `channels:history`, `files:read` (to read images attached
+to questions; without it the bot answers the text and says it couldn't see the images). Event subscriptions: `app_mention`,
 `message.im` (new). These are configured in the Slack app manifest itself, not as env vars.
 
 ## 2. Claude access — subscription-based (confirmed decision, see `docs/PLAN.md`)
