@@ -10,6 +10,7 @@ import { loadFaq, renderFaqForPrompt } from "../../src/kb/faq.js";
 import { loadSnapshotRegistry } from "../../src/kb/snapshots.js";
 import { parseSnapshotOverride, resolveSnapshot } from "../../src/kb/versionRouting.js";
 import { runRetrievalLoop } from "./retrievalLoop.js";
+import { loadSourceRepos, type SourceRepo } from "./sourceTools.js";
 import type { LoadedImages } from "./slackImages.js";
 
 export function readAllRepoKbs(root: string = process.cwd() + "/knowledge-base"): KbFile[] {
@@ -100,6 +101,36 @@ function kbRoot(): string {
   return process.env.KB_ROOT ?? process.cwd() + "/knowledge-base";
 }
 
+function sourceRoot(): string {
+  return process.env.SOURCE_ROOT ?? process.cwd() + "/source";
+}
+
+const sourceReposCache = new Map<string, SourceRepo[]>();
+
+function sourceRepos(root: string): SourceRepo[] {
+  let repos = sourceReposCache.get(root);
+  if (!repos) {
+    repos = loadSourceRepos(root);
+    sourceReposCache.set(root, repos);
+  }
+  return repos;
+}
+
+export function sourceInstructions(repos: SourceRepo[]): string {
+  const list = repos.map((r) => `${r.name} = ${r.repo} (${r.branch} @ ${r.commit.slice(0, 7)})`).join("; ");
+  return `
+SOURCE CODE — you can also search and read the actual source code with grep_source,
+read_source_file and list_source_dir: ${list}.
+- Tier 4, the source code: the ground truth for how the current ${repos.map((r) => r.name).join("/")} code behaves.
+  Use it when the knowledge base describes a feature only loosely and the question needs the
+  exact mechanism — which SQL or endpoint feeds a screen, why something is empty or failing,
+  what a config key does. Use the knowledge base to find the area, then confirm in source.
+- Cite source as \`source/<repo>/<path>:<line>\` (e.g. \`source/data2evidence/plugins/functions/analytics-svc/src/main.ts:42\`).
+- Source reflects the default branch, which may be newer than the user's installed version;
+  say so when it matters.
+`.trim();
+}
+
 const manifestCache = new Map<string, string>();
 
 const faqCache = new Map<string, string>();
@@ -184,9 +215,13 @@ export async function answerQuestion(
     registry: loadSnapshotRegistry(root),
   });
 
+  const srcRoot = sourceRoot();
+  const repos = sourceRepos(srcRoot);
+
   const system = [
     ...(usingOauth ? [{ type: "text" as const, text: CLAUDE_CODE_IDENTITY }] : []),
     { type: "text" as const, text: INSTRUCTIONS },
+    ...(repos.length ? [{ type: "text" as const, text: sourceInstructions(repos) }] : []),
     { type: "text" as const, text: faqText(root) },
     {
       type: "text" as const,
@@ -207,6 +242,7 @@ export async function answerQuestion(
     system,
     messages,
     scope: scopeForSnapshot(root, resolution.snapshotId),
+    source: repos.length ? { root: srcRoot, repos } : undefined,
   });
 
   const match = outcome.text.match(NO_KB_MATCH_RE);

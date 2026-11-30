@@ -7,3 +7,4 @@ dist/
 *.log
 knowledge-base/
 .env*
+source/

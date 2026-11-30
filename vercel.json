@@ -1,9 +1,9 @@
 {
-  "buildCommand": "node scripts/build-kb-bundle.mjs",
+  "buildCommand": "node scripts/build-kb-bundle.mjs && node scripts/build-source-bundle.mjs",
   "outputDirectory": "public",
   "functions": {
-    "api/ask.ts": { "maxDuration": 300, "includeFiles": "knowledge-base/**" },
-    "api/slack-events.ts": { "maxDuration": 300, "includeFiles": "knowledge-base/**" },
+    "api/ask.ts": { "maxDuration": 300, "includeFiles": "{knowledge-base,source}/**" },
+    "api/slack-events.ts": { "maxDuration": 300, "includeFiles": "{knowledge-base,source}/**" },
     "api/slack-interactions.ts": { "maxDuration": 300, "includeFiles": "knowledge-base/repos.json" }
   }
 }

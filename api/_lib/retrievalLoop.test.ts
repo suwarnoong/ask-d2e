@@ -197,3 +197,31 @@ test("filesRead records each distinct file once, in read order", async () => {
 
   assert.deepEqual(outcome.filesRead, ["snapshots/develop/docs/cli.md"]);
 });
+
+test("source tools are offered and dispatched only when a source tree is given", async () => {
+  const root = makeRoot();
+  const src = mkdtempSync(join(tmpdir(), "loop-src-"));
+  mkdirSync(join(src, "d2e"), { recursive: true });
+  writeFileSync(join(src, "d2e", "gender.sql"), "WHERE analysis_id = 2\n");
+  const { client, calls } = scriptedClient([
+    {
+      stop_reason: "tool_use",
+      content: [{ type: "tool_use", id: "t1", name: "grep_source", input: { pattern: "analysis_id" } }],
+    },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "It reads analysis 2." }] },
+  ]);
+  const outcome = await runRetrievalLoop({
+    ...baseOptions(root),
+    client,
+    source: { root: src, repos: [{ name: "d2e", repo: "OHDSI/D2E", branch: "develop", commit: "abc1234" }] },
+  });
+  assert.equal(outcome.text, "It reads analysis 2.");
+  const toolNames = (calls[0].tools as { name: string }[]).map((t) => t.name);
+  assert.ok(toolNames.includes("grep_source"));
+  const result = (calls[1].messages as any[]).at(-1).content[0];
+  assert.equal(result.content, "d2e/gender.sql:1: WHERE analysis_id = 2");
+
+  const plain = scriptedClient([{ stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] }]);
+  await runRetrievalLoop({ ...baseOptions(root), client: plain.client });
+  assert.ok(!(plain.calls[0].tools as { name: string }[]).some((t) => t.name === "grep_source"));
+});

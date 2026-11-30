@@ -1,4 +1,5 @@
 import { KB_TOOL_DEFS, executeKbTool } from "./kbTools.js";
+import { SOURCE_TOOL_NAMES, executeSourceTool, sourceToolDefs, type SourceRepo } from "./sourceTools.js";
 import type { KbScope } from "../../src/kb/kbScope.js";
 import type {
   AnthropicLikeClient,
@@ -41,6 +42,7 @@ export interface RetrievalOptions {
   messages: { role: string; content: unknown }[];
   scope: KbScope;
   budget?: RetrievalBudget;
+  source?: { root: string; repos: SourceRepo[] };
 }
 
 interface ToolResultBlock {
@@ -78,17 +80,21 @@ async function askWithTools(
     max_tokens: options.maxTokens,
     system: options.system,
     messages,
-    tools: KB_TOOL_DEFS,
+    tools: options.source?.repos.length ? [...KB_TOOL_DEFS, ...sourceToolDefs(options.source.repos)] : KB_TOOL_DEFS,
   });
 }
 
 /** Executes every tool_use block of one assistant turn, in order. */
-function toolTurn(toolUses: AnthropicLikeBlock[], scope: KbScope): ToolTurn {
+function toolTurn(toolUses: AnthropicLikeBlock[], options: RetrievalOptions): ToolTurn {
   const blocks: ToolResultBlock[] = [];
   const pathsRead: string[] = [];
   let bytes = 0;
   for (const use of toolUses) {
-    const result = executeKbTool(use.name ?? "", use.input ?? {}, scope);
+    const name = use.name ?? "";
+    const result =
+      options.source && SOURCE_TOOL_NAMES.has(name)
+        ? executeSourceTool(name, use.input ?? {}, options.source.root)
+        : executeKbTool(name, use.input ?? {}, options.scope);
     bytes += result.bytes;
     if (use.name === "read_kb_file" && !result.isError) {
       const path = typeof use.input?.path === "string" ? use.input.path : null;
@@ -140,7 +146,7 @@ export async function runRetrievalLoop(options: RetrievalOptions): Promise<Retri
       return { text: lastText, turns, bytesRead, filesRead, truncated: false };
     }
 
-    const turn = toolTurn(toolUses, options.scope);
+    const turn = toolTurn(toolUses, options);
     bytesRead += turn.bytes;
     for (const path of turn.pathsRead) {
       if (!filesRead.includes(path)) filesRead.push(path);
