@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAllRepoKbs, answerQuestion, userContent, NO_KB_MATCH } from "./answer.js";
+import { readAllRepoKbs, answerQuestion, userContent, NO_KB_MATCH, condenseAnswer, CLAUDE_CODE_IDENTITY } from "./answer.js";
 
 function makeFixtureRoot(repoNames: string[]): string {
   const root = mkdtempSync(join(tmpdir(), "answer-root-"));
@@ -355,4 +355,39 @@ test("answerQuestion sends attached images to the model", async () => {
   const last = sent.messages[sent.messages.length - 1];
   assert.equal(last.content[0].type, "image");
   assert.match(last.content[1].text, /attached image/);
+});
+
+function fixedClient(reply: string | Error) {
+  const calls: any[] = [];
+  return {
+    calls,
+    client: {
+      messages: {
+        create: async (req: any) => {
+          calls.push(req);
+          if (reply instanceof Error) throw reply;
+          return { content: [{ type: "text", text: reply }], stop_reason: "end_turn" };
+        },
+      },
+    } as any,
+  };
+}
+
+test("condenseAnswer leaves short drafts alone", async () => {
+  const { client, calls } = fixedClient("rewritten");
+  assert.equal(await condenseAnswer(client, "m", false, "q", "short answer"), "short answer");
+  assert.equal(calls.length, 0);
+});
+
+test("condenseAnswer rewrites long drafts and keeps the OAuth identity first", async () => {
+  const { client, calls } = fixedClient("*Likely cause:* x.");
+  assert.equal(await condenseAnswer(client, "m", true, "why?", "d".repeat(2000)), "*Likely cause:* x.");
+  assert.equal(calls[0].system[0].text, CLAUDE_CODE_IDENTITY);
+  assert.equal(calls[0].tools, undefined);
+});
+
+test("condenseAnswer falls back to the draft when the rewrite fails", async () => {
+  const draft = "d".repeat(2000);
+  assert.equal(await condenseAnswer(fixedClient(new Error("boom")).client, "m", false, "q", draft), draft);
+  assert.equal(await condenseAnswer(fixedClient("").client, "m", false, "q", draft), draft);
 });

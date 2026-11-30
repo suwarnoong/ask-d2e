@@ -18,7 +18,7 @@ export interface LoadedImages {
 }
 
 const SUPPORTED = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-export const MAX_IMAGES = 4;
+export const MAX_IMAGES = 6;
 // The Messages API rejects images over 5 MB; base64 adds a third, so cap the raw bytes.
 export const MAX_IMAGE_BYTES = 3_750_000;
 

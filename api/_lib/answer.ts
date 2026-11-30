@@ -201,6 +201,52 @@ export function userContent(question: string, attachments: LoadedImages): unknow
   ];
 }
 
+const CONDENSE_INSTRUCTIONS = `
+Rewrite the draft Slack answer below so it is short, without losing correctness.
+- Keep every fact, conclusion, command and cited path the draft relies on; add nothing new,
+  and keep each cited path in its backticks exactly as written.
+- Drop narration ("Now I have the picture", "Based on the code"), step-by-step code walks,
+  pasted code or SQL (cite file:line instead), headings, and repetition.
+- For a troubleshooting answer use exactly: *Likely cause:* one sentence. *Why:* one or two
+  sentences with the file:line. *Check:* one code line. *Fix:* one line per outcome. Then one
+  line listing the sources.
+- Otherwise answer in 1-3 sentences plus the sources.
+- At most ~150 words. Slack mrkdwn: *single asterisks* for bold, no # headings.
+Reply with the rewritten answer only.
+`.trim();
+
+export async function condenseAnswer(
+  client: AnthropicLikeClient,
+  model: string,
+  usingOauth: boolean,
+  question: string,
+  draft: string,
+): Promise<string> {
+  if (draft.length <= Number(process.env.CONDENSE_OVER_CHARS ?? 900)) return draft;
+  try {
+    const res = await client.messages.create({
+      model,
+      max_tokens: 1024,
+      system: [
+        ...(usingOauth ? [{ type: "text", text: CLAUDE_CODE_IDENTITY }] : []),
+        { type: "text", text: CONDENSE_INSTRUCTIONS },
+      ],
+      messages: [
+        { role: "user", content: `Question:\n${question.slice(0, 4000)}\n\nDraft answer:\n${draft}` },
+      ],
+    });
+    const text = (res.content ?? [])
+      .filter((b) => b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text as string)
+      .join("")
+      .trim();
+    return text || draft;
+  } catch (err) {
+    console.error(`condense failed, using the draft: ${(err as Error).message}`);
+    return draft;
+  }
+}
+
 export interface AnswerResult {
   text: string;
   covered: boolean;
@@ -246,9 +292,10 @@ export async function answerQuestion(
     { role: "user", content: userContent(parsed.question, attachments) },
   ];
 
+  const model = process.env.ANSWER_MODEL ?? process.env.CLAUDE_MODEL ?? "claude-sonnet-4-5";
   const outcome = await runRetrievalLoop({
     client: anthropic,
-    model: process.env.ANSWER_MODEL ?? process.env.CLAUDE_MODEL ?? "claude-sonnet-4-5",
+    model,
     maxTokens: Number(process.env.ANSWER_MAX_TOKENS ?? 4096),
     system,
     messages,
@@ -258,9 +305,10 @@ export async function answerQuestion(
 
   const match = outcome.text.match(NO_KB_MATCH_RE);
   const covered = !match;
-  const body = covered
+  const draft = covered
     ? outcome.text
     : (outcome.text.slice(0, match.index) + outcome.text.slice(match.index! + match[0].length)).replace(/^\s+/, "");
+  const body = await condenseAnswer(anthropic, model, usingOauth, parsed.question, draft);
   const text = resolution.caveat ? `${resolution.caveat}\n\n${body}` : body;
 
   return { text, covered, filesRead: outcome.filesRead, truncated: outcome.truncated };
