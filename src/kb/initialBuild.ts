@@ -24,7 +24,7 @@ export interface InitialBuildConfig extends ClaudeAuth {
 export function loadInitialBuildConfig(): InitialBuildConfig {
   return {
     claudeOauthToken: required("CLAUDE_CODE_OAUTH_TOKEN"),
-    claudeModel: taskModel("INITIAL_BUILD_MODEL", "claude-sonnet-4-5"),
+    claudeModel: taskModel("INITIAL_BUILD_MODEL", "claude-sonnet-5-5"),
     kbRepoToken: required("KB_REPO_TOKEN"),
     sourceReposToken: required("SOURCE_REPOS_TOKEN"),
     kbTargetBranch: optional("KB_TARGET_BRANCH", "main"),

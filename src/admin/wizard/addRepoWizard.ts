@@ -34,7 +34,7 @@ export async function craftPromptSpec(answers: Record<string, string>, client?: 
       maxRetries: Number(process.env.ANSWER_MAX_RETRIES ?? 5),
     }) as unknown as AnthropicLikeClient);
   const response = await anthropic.messages.create({
-    model: taskModel("CRAFTING_MODEL", "claude-sonnet-4-5"),
+    model: taskModel("CRAFTING_MODEL", "claude-sonnet-5-5"),
     max_tokens: 512,
     messages: [{ role: "user", content: buildCraftingPrompt(answers) }],
   });

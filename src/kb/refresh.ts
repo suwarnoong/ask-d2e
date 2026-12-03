@@ -25,7 +25,7 @@ export interface RefreshConfig extends ClaudeAuth {
 export function loadRefreshConfig(): RefreshConfig {
   return {
     claudeOauthToken: required("CLAUDE_CODE_OAUTH_TOKEN"),
-    claudeModel: taskModel("REFRESH_MODEL", "claude-sonnet-4-5"),
+    claudeModel: taskModel("REFRESH_MODEL", "claude-sonnet-5-5"),
     kbRepoToken: required("KB_REPO_TOKEN"),
     sourceReposToken: required("SOURCE_REPOS_TOKEN"),
     kbTargetBranch: optional("KB_TARGET_BRANCH", "main"),

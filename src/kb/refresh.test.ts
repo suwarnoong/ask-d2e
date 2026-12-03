@@ -54,7 +54,7 @@ function makeKbRepo(entries: RegistryEntry[]): string {
 function config(kbRoot: string, overrides: Partial<RefreshConfig> = {}): RefreshConfig {
   return {
     claudeOauthToken: "tok",
-    claudeModel: "claude-sonnet-4-5",
+    claudeModel: "claude-sonnet-5-5",
     kbRepoToken: "kbtok",
     sourceReposToken: "srctok",
     kbTargetBranch: "main",

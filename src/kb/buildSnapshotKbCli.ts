@@ -10,7 +10,7 @@ if (!entry) throw new Error(`No snapshot "${snapshotId}" in snapshots.json`);
 
 const auth = {
   claudeOauthToken: required("CLAUDE_CODE_OAUTH_TOKEN"),
-  claudeModel: taskModel("SNAPSHOT_KB_MODEL", "claude-sonnet-4-5"),
+  claudeModel: taskModel("SNAPSHOT_KB_MODEL", "claude-sonnet-5-5"),
 };
 const workRoot = required("WORK_ROOT");
 

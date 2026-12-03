@@ -353,7 +353,7 @@ export async function answerQuestion(
     { role: "user", content: userContent(parsed.question, attachments) },
   ];
 
-  const model = process.env.ANSWER_MODEL ?? process.env.CLAUDE_MODEL ?? "claude-sonnet-4-5";
+  const model = process.env.ANSWER_MODEL ?? process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
   const outcome = await runRetrievalLoop({
     client: anthropic,
     model,
