@@ -48,7 +48,7 @@ test("answerQuestion requests a generous max_tokens so detailed answers aren't c
   delete process.env.ANSWER_MAX_TOKENS;
   try {
     await answerQuestion("anything", [], stubClient as any);
-    assert.equal(capturedMaxTokens, 4096);
+    assert.equal(capturedMaxTokens, 8192);
   } finally {
     if (originalEnv === undefined) delete process.env.ANSWER_MAX_TOKENS;
     else process.env.ANSWER_MAX_TOKENS = originalEnv;
@@ -401,4 +401,14 @@ test("splitCondensed tolerates a missing or one-sided separator", () => {
   assert.deepEqual(splitCondensed("---TECHNICAL---\ntech"), { text: "tech" });
   assert.deepEqual(splitCondensed("plain\n---TECHNICAL---\n"), { text: "plain" });
   assert.equal(splitCondensed("  "), null);
+});
+
+test("condenseAnswer falls back to the draft when the rewrite is cut off", async () => {
+  const draft = "d".repeat(2000);
+  const client = {
+    messages: {
+      create: async () => ({ content: [{ type: "text", text: "*Likely cause* Atlas is prob" }], stop_reason: "max_tokens" }),
+    },
+  } as any;
+  assert.deepEqual(await condenseAnswer(client, "m", false, "q", draft), { text: draft });
 });

@@ -283,7 +283,9 @@ export async function condenseAnswer(
   try {
     const res = await client.messages.create({
       model,
-      max_tokens: 1500,
+      max_tokens: 3000,
+      // A rewrite needs no reasoning, and thinking tokens count against max_tokens.
+      thinking: { type: "between_tools" },
       system: [
         ...(usingOauth ? [{ type: "text", text: CLAUDE_CODE_IDENTITY }] : []),
         { type: "text", text: CONDENSE_INSTRUCTIONS },
@@ -292,6 +294,10 @@ export async function condenseAnswer(
         { role: "user", content: `Question:\n${question.slice(0, 4000)}\n\nDraft answer:\n${draft}` },
       ],
     });
+    if (res.stop_reason === "max_tokens") {
+      console.error("condense hit max_tokens, using the draft");
+      return { text: draft };
+    }
     const output = (res.content ?? [])
       .filter((b) => b.type === "text" && typeof b.text === "string")
       .map((b) => b.text as string)
@@ -357,7 +363,7 @@ export async function answerQuestion(
   const outcome = await runRetrievalLoop({
     client: anthropic,
     model,
-    maxTokens: Number(process.env.ANSWER_MAX_TOKENS ?? 4096),
+    maxTokens: Number(process.env.ANSWER_MAX_TOKENS ?? 8192),
     system,
     messages,
     scope: liveRepos ? liveScope(root, resolution.snapshotId, liveRepos) : scopeForSnapshot(root, resolution.snapshotId),
